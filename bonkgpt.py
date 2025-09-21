@@ -250,7 +250,62 @@ class ProceduralHexGrid:
         return list(self.grid.items())
 
 # Example usage
-world = ProceduralHexGrid(seed=6942)
+class Player:
+    def __init__(self, start_q=0, start_r=0):
+        self.q = start_q
+        self.r = start_r
+        self.move_cooldown = 0  # Movement delay based on terrain
+        self.max_cooldown = {
+            SPAWN: 20,        # Fast on landing site
+            PLATEAU: 32,      # Normal speed on solid ground
+            REGOLITH: 40,    # Slightly slower on loose material
+            CLIFF: 80,       # SLOW on cliff faces - dangerous!
+            CRATERS: 60,     # Slower navigating around crater edges
+            BADLANDS: 72,    # Rocky terrain slows you down
+            MOUNTAINS: 999,  # IMPASSABLE - too steep!
+            METHANE: 999,    # IMPASSABLE - you'll suffocate!
+            MINERALS: 48,    # Slightly slower on mineral deposits
+            EWALL: 999       # DENIED
+        }
+        
+    def can_move_to(self, q, r, world):
+        """Check if player can move to this hex"""
+        terrain = world[(q, r)]
+        return self.max_cooldown.get(terrain, 999) < 999
+    
+    def try_move(self, dq, dr, world):
+        """Try to move by offset, respecting terrain and cooldown"""
+        if self.move_cooldown > 0:
+            return False  # Still cooling down from last move
+            
+        new_q, new_r = self.q + dq, self.r + dr
+        
+        if self.can_move_to(new_q, new_r, world):
+            # Valid move!
+            self.q, self.r = new_q, new_r
+            terrain = world[(new_q, new_r)]
+            self.move_cooldown = self.max_cooldown.get(terrain, 10)
+            return True
+        return False
+    
+    def update(self):
+        """Update player state each frame"""
+        if self.move_cooldown > 0:
+            self.move_cooldown -= 1
+    
+    def get_pixel_pos(self, origin):
+        """Get player's screen position"""
+        return hex_to_pixel(self.q, self.r, TILE_SIZE, origin)
+
+# Add movement direction constants
+HEX_DIRECTIONS = [
+    (1, 0),   # East
+    (1, -1),  # Northeast  
+    (0, -1),  # Northwest
+    (-1, 0),  # West
+    (-1, 1),  # Southwest
+    (0, 1)    # Southeast
+]
 
 # whip up a fast visualizer for this with a color key in te top left and moving with WASD
 # Pygame setup
@@ -319,8 +374,8 @@ def pixel_to_hex(pixel_x, pixel_y, size, origin):
     # Round to nearest hex
     return round(q), round(r)
 
-def draw_debug_info(surface, font, mouse_pos, center_q, center_r, origin):
-    """Show debug info for hex under mouse"""
+def draw_debug_info(surface, font, mouse_pos, center_q, center_r, origin, player):
+    """Show debug info for hex under mouse and player state"""
     if mouse_pos:
         # Convert mouse position to hex coordinates
         hex_q, hex_r = pixel_to_hex(mouse_pos[0], mouse_pos[1], TILE_SIZE, origin)
@@ -335,10 +390,13 @@ def draw_debug_info(surface, font, mouse_pos, center_q, center_r, origin):
             f"Mouse: ({mouse_pos[0]}, {mouse_pos[1]})",
             f"Hex: ({world_q}, {world_r})",
             f"Exists: {exists_in_grid}",
-            f"Type: {tile_type}"
+            f"Type: {tile_type}",
+            f"Player: ({player.q}, {player.r})",
+            f"Cooldown: {player.move_cooldown}",
+            f"Current terrain: {world[(player.q, player.r)]}"
         ]
         
-        y_offset = HEIGHT - 120
+        y_offset = HEIGHT - 180
         for line in debug_lines:
             text = font.render(line, True, (255, 255, 255))
             surface.blit(text, (10, y_offset))
@@ -470,11 +528,29 @@ void.fill((15,0,15,15))
 for i in range(200):
     pygame.draw.circle(void, (255,255,255,35), (random.randint(0, WIDTH), random.randint(0, HEIGHT)), random.randint(1,2))
 
+world = ProceduralHexGrid(seed=6942)
+player = Player(0, 0)  # Start at spawn (0, 0)
+
+zxc = 0
+
 while running:
     # Event handling
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
+        if event.type == pygame.KEYDOWN:
+            if event.key in [pygame.K_z, pygame.K_x, pygame.K_c]:
+                zxc += 1
+                
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if event.button == 1:
+                # is tihs tile adjacent to player
+                mouse_pos = pygame.mouse.get_pos()
+                hex_q, hex_r = pixel_to_hex(mouse_pos[0], mouse_pos[1], TILE_SIZE, (WIDTH // 2 - camera_x, HEIGHT // 2 - camera_y))
+                if (hex_q, hex_r) in world.get_neighbors(player.q, player.r):
+                    # player goes trher
+                    if player.move_cooldown == 0:
+                        player.try_move(hex_q - player.q, hex_r - player.r, world)
 
     # WASD movement - smooth acceleration-based movement
     keys = pygame.key.get_pressed()
@@ -499,6 +575,7 @@ while running:
         camera_vel_x *= CAMERA_FRICTION
     if target_vel_y == 0:
         camera_vel_y *= CAMERA_FRICTION
+    zxc /= 1.01
 
     if abs(camera_vel_x) < .1:
         camera_vel_x = 0
@@ -548,10 +625,43 @@ while running:
             hexes_drawn += 1
             
             if (q, r) == (hex_q, hex_r):
-                pygame.draw.circle(screen, (255, 0, 0), (px, py), 5)
+                pygame.draw.circle(screen, (255, 0, 0) if not player.move_cooldown == 0 else (0, 255, 0), (px, py), 5)
+                beetdash = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+                pygame.draw.circle(beetdash, (0, 255, 0) if player.move_cooldown == 0 else (0, 255, 0, 127), (px, py), player.move_cooldown // 5 + 5, 2)
+                screen.blit(beetdash, (0,0))
+
+    # Player movement with IJKL keys (since WASD is camera)
+    if keys[pygame.K_i] and player.move_cooldown == 0:  # North-ish
+        player.try_move(0, -1, world)
+    if keys[pygame.K_k] and player.move_cooldown == 0:  # South-ish  
+        player.try_move(0, 1, world)
+    if keys[pygame.K_j] and player.move_cooldown == 0:  # West
+        player.try_move(-1, 0, world)
+    if keys[pygame.K_l] and player.move_cooldown == 0:  # East
+        player.try_move(1, 0, world)
+    if keys[pygame.K_u] and player.move_cooldown == 0:  # Northwest
+        player.try_move(-1, 1, world)
+    if keys[pygame.K_o] and player.move_cooldown == 0:  # Northeast
+        player.try_move(1, -1, world)
+    
+    player.update()  # Update cooldowns
+
+    # Draw player
+    player_px, player_py = player.get_pixel_pos(origin)
+    if (-50 <= player_px <= WIDTH + 50 and -50 <= player_py <= HEIGHT + 50):
+        # Player body (Mars suit!)
+        pygame.draw.circle(screen, (200, 200, 200), (player_px, player_py), 12)  # Suit
+        pygame.draw.circle(screen, (100, 150, 255), (player_px, player_py), 8)   # Helmet
+        pygame.draw.circle(screen, (255, 255, 255), (player_px-2, player_py-2), 2)  # Helmet reflection
+        
+        # Movement cooldown indicator
+        if player.move_cooldown > 0:
+            # Red circle shows movement delay
+            cooldown_radius = int(15 * (player.move_cooldown / max(player.max_cooldown.values())))
+            pygame.draw.circle(screen, (255, 50, 50, 100), (player_px, player_py), cooldown_radius, 2)
 
     draw_color_key(screen, FONT)
-    draw_debug_info(screen, FONT, mouse_pos, center_hex_q, center_hex_r, origin)
+    draw_debug_info(screen, FONT, mouse_pos, center_hex_q, center_hex_r, origin, player)
     real_screen.blit(screen, (0, 0))
     pygame.display.flip()
     #deltarune = clock.tick(60)
@@ -561,6 +671,6 @@ while running:
     
     fps = 1000 / deltarune if deltarune > 0 else 0
     fps = clock.get_fps()
-    pygame.display.set_caption(f"debug: fps {fps:.1f} | hexes: {hexes_drawn}/{len(visible_tiles)}")
+    pygame.display.set_caption(f"debug: fps {fps:.1f} | hexes: {hexes_drawn}/{len(visible_tiles)}" if zxc < 5 else "this aint deltarune")
 
 pygame.quit()
